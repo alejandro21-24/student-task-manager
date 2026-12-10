@@ -1,0 +1,16 @@
+.gcloudignore
+.git
+.gitignore
+.github/
+node_modules/
+.env
+.env.*
+!.env.example
+gha-creds-*.json
+tasks.db
+*.db-journal
+*.db-wal
+*.db-shm
+coverage/
+.DS_Store
+npm-debug.log*
