@@ -65,6 +65,7 @@ jobs:
             --region=us-central1 \
             --project=student-task-manager-515121 \
             --format="value(status.traffic[0].revisionName)")
+
           test -n "$REVISION"
           echo "revision=$REVISION" >> "$GITHUB_OUTPUT"
 
@@ -77,20 +78,44 @@ jobs:
             --project=student-task-manager-515121 \
             --quiet
 
-      - name: Verify deployed application
+      # AI-assisted: ensure the latest revision receives production traffic.
+      - name: Route traffic to latest revision
         run: |
+          gcloud run services update-traffic student-task-manager \
+            --region=us-central1 \
+            --project=student-task-manager-515121 \
+            --to-latest
+
+      # AI-assisted: verify the dashboard and API endpoints.
+      - name: Verify deployed application
+        shell: bash
+        run: |
+          set -euo pipefail
+
           URL=$(gcloud run services describe student-task-manager \
             --region=us-central1 \
             --project=student-task-manager-515121 \
             --format="value(status.url)")
 
-          curl --fail --retry 5 --retry-delay 5 "$URL/"
+          echo "Verifying application at $URL"
+
+          curl --fail --retry 5 --retry-delay 5 "$URL/" | grep -F "StudyFlow"
+
           curl --fail --retry 5 --retry-delay 5 "$URL/tasks"
 
+          curl --fail --retry 5 --retry-delay 5 "$URL/tasks/upcoming"
+
+          echo "Production verification completed successfully."
+
+      # AI-assisted: restore the previous revision if deployment fails.
       - name: Rollback on failure
         if: failure() && steps.previous.outputs.revision != '' && steps.deploy.outcome != 'skipped'
         run: |
+          echo "Deployment failed. Restoring previous revision."
+
           gcloud run services update-traffic student-task-manager \
             --region=us-central1 \
             --project=student-task-manager-515121 \
             --to-revisions="${{ steps.previous.outputs.revision }}=100"
+
+          echo "Rollback completed."
