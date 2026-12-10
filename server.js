@@ -8,16 +8,36 @@ const PORT = process.env.PORT || 3000;
 app.use(express.json());
 app.use(express.static("public"));
 
-const db = new sqlite3.Database("./tasks.db");
+// AI-assisted: isolate the test database from production data.
+const db = new sqlite3.Database(
+  process.env.NODE_ENV === "test" ? ":memory:" : "./tasks.db"
+);
 
-db.run(`
-  CREATE TABLE IF NOT EXISTS tasks (
-    id INTEGER PRIMARY KEY AUTOINCREMENT,
-    title TEXT NOT NULL,
-    due_date TEXT,
-    completed INTEGER DEFAULT 0
-  )
-`);
+// AI-assisted: ensure the database is ready before processing requests.
+const dbReady = new Promise((resolve, reject) => {
+  db.run(`
+    CREATE TABLE IF NOT EXISTS tasks (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      title TEXT NOT NULL,
+      due_date TEXT,
+      completed INTEGER DEFAULT 0
+    )
+  `, (err) => {
+    if (err) reject(err);
+    else resolve();
+  });
+});
+
+app.use(async (req, res, next) => {
+  try {
+    await dbReady;
+    next();
+  } catch (err) {
+    res.status(500).json({
+      error: "Database initialization failed"
+    });
+  }
+});
 
 app.get("/", (req, res) => {
   res.send("Student Task Manager API is running!");
@@ -42,7 +62,12 @@ app.post("/tasks", (req, res) => {
     [title.trim(), due_date || null],
     function (err) {
       if (err) return res.status(500).json({ error: err.message });
-      res.status(201).json({ id: this.lastID, title, due_date });
+
+      res.status(201).json({
+        id: this.lastID,
+        title: title.trim(),
+        due_date: due_date || null
+      });
     }
   );
 });
@@ -59,20 +84,44 @@ app.put("/tasks/:id", (req, res) => {
     [title, due_date, completed, req.params.id],
     function (err) {
       if (err) return res.status(500).json({ error: err.message });
-      if (!this.changes) return res.status(404).json({ error: "Task not found" });
+
+      if (!this.changes) {
+        return res.status(404).json({ error: "Task not found" });
+      }
+
       res.json({ message: "Task updated" });
     }
   );
 });
 
 app.delete("/tasks/:id", (req, res) => {
-  db.run("DELETE FROM tasks WHERE id = ?", [req.params.id], function (err) {
-    if (err) return res.status(500).json({ error: err.message });
-    if (!this.changes) return res.status(404).json({ error: "Task not found" });
-    res.json({ message: "Task deleted" });
-  });
+  db.run(
+    "DELETE FROM tasks WHERE id = ?",
+    [req.params.id],
+    function (err) {
+      if (err) return res.status(500).json({ error: err.message });
+
+      if (!this.changes) {
+        return res.status(404).json({ error: "Task not found" });
+      }
+
+      res.json({ message: "Task deleted" });
+    }
+  );
 });
 
-app.listen(PORT, "0.0.0.0", () => {
-  console.log(`Student Task Manager running on port ${PORT}`);
-});
+// AI-assisted: allow testing without starting the HTTP server.
+if (require.main === module) {
+  dbReady
+    .then(() => {
+      app.listen(PORT, "0.0.0.0", () => {
+        console.log(`Student Task Manager running on port ${PORT}`);
+      });
+    })
+    .catch((err) => {
+      console.error("Database initialization failed:", err);
+      process.exit(1);
+    });
+}
+
+module.exports = { app, db, dbReady };

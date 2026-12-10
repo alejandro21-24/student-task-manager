@@ -1,0 +1,96 @@
+
+# AI-assisted: automated testing and deployment pipeline.
+
+name: Student Task Manager CI/CD
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  test:
+    name: Automated Tests
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: 'npm'
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Run automated tests
+        run: npm test
+
+      - name: Verify Docker build
+        run: docker build -t student-task-manager .
+
+  deploy:
+    name: Deploy to Google Cloud Run
+    needs: test
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+
+    permissions:
+      contents: read
+      id-token: write
+
+    concurrency:
+      group: production-deployment
+      cancel-in-progress: false
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Authenticate with Google Cloud
+        uses: google-github-actions/auth@v2
+        with:
+          workload_identity_provider: projects/1012500503306/locations/global/workloadIdentityPools/github-pool/providers/github-provider
+          service_account: github-deployer@student-task-manager-515121.iam.gserviceaccount.com
+
+      - name: Setup Google Cloud CLI
+        uses: google-github-actions/setup-gcloud@v2
+
+      - name: Save current revision
+        id: previous
+        run: |
+          REVISION=$(gcloud run services describe student-task-manager \
+            --region=us-central1 \
+            --project=student-task-manager-515121 \
+            --format="value(status.traffic[0].revisionName)")
+          test -n "$REVISION"
+          echo "revision=$REVISION" >> "$GITHUB_OUTPUT"
+
+      - name: Deploy application
+        id: deploy
+        run: |
+          gcloud run deploy student-task-manager \
+            --source . \
+            --region=us-central1 \
+            --project=student-task-manager-515121 \
+            --quiet
+
+      - name: Verify deployed application
+        run: |
+          URL=$(gcloud run services describe student-task-manager \
+            --region=us-central1 \
+            --project=student-task-manager-515121 \
+            --format="value(status.url)")
+
+          curl --fail --retry 5 --retry-delay 5 "$URL/"
+          curl --fail --retry 5 --retry-delay 5 "$URL/tasks"
+
+      - name: Rollback on failure
+        if: failure() && steps.previous.outputs.revision != '' && steps.deploy.outcome != 'skipped'
+        run: |
+          gcloud run services update-traffic student-task-manager \
+            --region=us-central1 \
+            --project=student-task-manager-515121 \
+            --to-revisions="${{ steps.previous.outputs.revision }}=100"
